@@ -69,3 +69,157 @@ x-youtube-page-label: youtube.music.web.client_20210303_00_RC00
 x-youtube-time-zone: America/Chicago
 x-youtube-utc-offset: -360
 ```
+
+
+## Tools & Scripts
+
+### Import Filesystem Music (`import-filesystem.py`)
+
+`import-filesystem.py` recursively scans a local directory for audio files and inserts or updates their metadata in the `medialib` PostgreSQL database. It also resolves Navidrome IDs for songs, albums, and artists into the database.
+
+#### Usage
+
+```bash
+python import-filesystem.py --path /path/to/music/library [--verbose]
+```
+
+#### Command Line Options
+
+- `-p`, `--path`: Path to the local music library directory to scan and import.
+- `-v`, `--verbose`: Enable debug-level log output.
+
+#### Features & Behavior
+
+- **PostgreSQL Integration**: Connects to the `medialib` PostgreSQL database (`medialib_app` user).
+- **Directory Recursion**: Recursively reads media files while ignoring hidden files (starting with `.`) and Synology `@eaDir` resource forks.
+- **Metadata Processing**: Instantiates `Song` objects (`music.song.Song`) to parse metadata and save records to the database.
+- **Error Handling**: Gracefully handles ignorable non-audio files (`FileTypeIgnore`), unsupported file formats (`UnhandledFileType`), and missing files (`SongNotFound`).
+
+---
+
+### Import Filesystem Photos (`import-filesystem-photos.py`)
+
+`import-filesystem-photos.py` recursively scans a directory path for photo/video files (`.jpg`, `.mov`), calculates SHA-1 checksums, and verifies asset existence against an Immich server API (`https://photos.fargue.net/api/search/metadata`).
+
+#### Usage
+
+```bash
+python import-filesystem-photos.py --path /path/to/photo/library [--verbose]
+```
+
+#### Command Line Options
+
+- `-p`, `--path`: **(Required)** Path to the photo/video directory to scan.
+- `-v`, `--verbose`: Enable debug logging.
+
+#### Features & Behavior
+
+- **Checksum Calculation**: Computes Base64-encoded SHA-1 digests for files.
+- **Immich API Query**: Sends SHA-1 checksums to Immich to locate matching photo assets.
+- **Filtering**: Ignores `.db` files and Synology `@eaDir` directories, while flagging unsupported file formats.
+
+---
+
+### Import YouTube Playlists (`import-youtube-playlists.py`)
+
+`import-youtube-playlists.py` connects to YouTube Music using authenticated header credentials (`headers_auth.json`) and syncs user library playlists into the `medialib` PostgreSQL database.
+
+#### Usage
+
+```bash
+python import-youtube-playlists.py [--playlist PLAYLIST_NAME] [--verbose]
+```
+
+#### Command Line Options
+
+- `-p`, `--playlist`: Optional playlist title or substring filter.
+- `-v`, `--verbose`: Enable debug logging.
+
+#### Features & Behavior
+
+- **YTMusic API**: Uses `ytmusicapi` initialized with `headers_auth.json`.
+- **Database Import**: Saves playlist entries into PostgreSQL via the `music.playlist.Playlist` model.
+
+---
+
+### Navidrome Annotation Inspector (`navidrome-update-from-medialib.py`)
+
+`navidrome-update-from-medialib.py` connects to the local Navidrome SQLite database (`navidrome.db`) in read-only mode to fetch and inspect user annotations (ratings, starred tracks, timestamps) joined with file paths.
+
+#### Usage
+
+```bash
+python navidrome-update-from-medialib.py [--verbose]
+```
+
+#### Command Line Options
+
+- `-v`, `--verbose`: Enable debug logging (logs full record dictionaries).
+
+#### Features & Behavior
+
+- **Read-Only SQLite Access**: Connects using SQLite `mode=ro` URI to prevent database lockups or modifications.
+- **Annotation Inspection**: Joins `annotation`, `user`, and `media_file` tables to output track metadata, user ratings, and filesystem paths.
+
+---
+
+### Set Plex Rating (`set-plex-rating.py`)
+
+`set-plex-rating.py` reads embedded FMPS (File Media Player Spec) rating metadata from audio files (MP3 `TXXX:FMPS_Rating`, FLAC, OGG) using Mutagen and writes corresponding user ratings to the Plex Media Server SQLite database (`com.plexapp.plugins.library.db`).
+
+#### Usage
+
+```bash
+python set-plex-rating.py
+```
+
+#### Features & Behavior
+
+- **Plex SQLite Integration**: Direct interaction with Plex database `metadata_item_settings` table.
+- **Mutagen Tag Extraction**: Extracts embedded ratings from MP3 (`TXXX`), FLAC, and OGG Vorbis tags.
+- **Rating Normalization**: Converts fractional ratings (0.1–1.0) to Plex rating scale (1–10).
+
+---
+
+### Write Tag Ratings to Navidrome (`write-tag-ratings-to-navidrome.py`)
+
+`write-tag-ratings-to-navidrome.py` iterates over artists, albums, and tracks in the `medialib` PostgreSQL database and populates missing Navidrome IDs using the Navidrome helper utility.
+
+#### Usage
+
+```bash
+python write-tag-ratings-to-navidrome.py [--verbose]
+```
+
+#### Command Line Options
+
+- `-v`, `--verbose`: Enable debug logging.
+
+#### Features & Behavior
+
+- **PostgreSQL Server-Side Cursor**: Batches artist records (FETCH 100) to optimize memory usage.
+- **Navidrome Sync**: Calls `Navidrome` utility functions to update missing artist, album, and song references in Navidrome.
+
+---
+
+### Navidrome Artist Playlist (`navidrome-artist-playlist.py`)
+
+*Note: This script is currently an empty placeholder file (0 bytes).*
+
+---
+
+## Core Modules & Packages
+
+### `music` Package (`music/`)
+
+- **[song.py](file:///srv/project/media-lib/media-lib-tools/music/song.py)**: `Song` object model for parsing audio tags, resolving Navidrome/YTMusic track IDs, and DB persistence.
+- **[album.py](file:///srv/project/media-lib/media-lib-tools/music/album.py)**: `Album` object model for album metadata, release year, and artwork DB records.
+- **[artist.py](file:///srv/project/media-lib/media-lib-tools/music/artist.py)**: `Artist` object model for artist info and DB persistence.
+- **[playlist.py](file:///srv/project/media-lib/media-lib-tools/music/playlist.py)**: `Playlist` object model for YouTube Music and local library playlists.
+
+### `utilities` Package (`utilities/`)
+
+- **[navidrome.py](file:///srv/project/media-lib/media-lib-tools/utilities/navidrome.py)**: `Navidrome` client/database helper class for matching and updating artist, album, and track IDs.
+- **[exceptions.py](file:///srv/project/media-lib/media-lib-tools/utilities/exceptions.py)**: Custom exceptions (`FileTypeIgnore`, `UnhandledFileType`, `SongNotFound`, `PictureNotFound`, `FatalError`, etc.).
+- **[gen.py](file:///srv/project/media-lib/media-lib-tools/utilities/gen.py)**: General utility functions (string cleaning, hashing).
+- **[logging.py](file:///srv/project/media-lib/media-lib-tools/utilities/logging.py)**: Logging configuration setup.
