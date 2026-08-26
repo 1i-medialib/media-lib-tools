@@ -61,3 +61,14 @@ class Gen:
             return original_date + '-01'
 
         return original_date
+
+def clean_str(val):
+    if isinstance(val, str):
+        return val.replace('\x00', '')
+    elif isinstance(val, tuple):
+        return tuple(clean_str(x) for x in val)
+    elif isinstance(val, list):
+        return [clean_str(x) for x in val]
+    elif isinstance(val, dict):
+        return {k: clean_str(v) for k, v in val.items()}
+    return val

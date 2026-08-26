@@ -13,7 +13,7 @@ import sqlite3
 import os
 import sys
 
-DB_PATH = "/srv/project/media-lib/navidrome/data/navidrome.db"
+DB_PATH = "/srv/project/powerspec-docker/navidrome/data/navidrome.db"
 logger = logging.getLogger(__name__)
 
 

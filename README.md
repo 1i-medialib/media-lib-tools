@@ -202,9 +202,32 @@ python write-tag-ratings-to-navidrome.py [--verbose]
 
 ---
 
+### Clean Medialib Database (`clean-medialib.py`)
+
+`clean-medialib.py` scans the `medialib` PostgreSQL database for track entries whose underlying media files no longer exist on disk, and optionally removes missing entries along with orphaned album/artist records.
+
+#### Usage
+
+```bash
+# Dry-run mode (default, non-destructive preview)
+python clean-medialib.py [--prune-orphans] [--verbose]
+
+# Execute mode (deletes missing records)
+python clean-medialib.py --execute [--prune-orphans] [--verbose]
+```
+
+#### Command Line Options
+
+- `-e`, `--execute`: Execute database deletion (defaults to dry-run mode for safety).
+- `--prune-orphans`: Remove orphaned album and artist records that no longer have tracks.
+- `-v`, `--verbose`: Enable debug-level logging.
+
+---
+
 ### Navidrome Artist Playlist (`navidrome-artist-playlist.py`)
 
 *Note: This script is currently an empty placeholder file (0 bytes).*
+
 
 ---
 

@@ -1,14 +1,15 @@
-from utilities.gen import Gen
+from utilities.gen import Gen, clean_str
 from music.artist import Artist
 from music.album import Album
 import psycopg2
 import psycopg2.extras
 import os
+from pathlib import Path
 import logging
 from mediafile import MediaFile
 import mutagen
-from mutagen.id3 import ID3, POPM, TXXX, TCON
-from utilities.exceptions import FileTypeIgnore, UnhandledFileType
+from mutagen.id3 import ID3, POPM, TXXX, TCON, ID3NoHeaderError, ID3TagError
+from utilities.exceptions import FileTypeIgnore, UnhandledFileType, SongNotFound, AlbumNotFound, ArtistNotFound
 from utilities.navidrome import Navidrome
 
 logger = logging.getLogger(__name__)
@@ -33,11 +34,13 @@ class Song:
         self.album = None               # Album object
         self.album_artist = None
         self.album_artist_sort = None
+        self.amarokscore = None
         self.arranger = None
         self.art = None
         self.artists = []               # Array of Artist Objects
         self.artist_sort = None
         self.bit_rate = None
+        self.bitrate = None
         self.bpm = None
         self.channels = None
         self.clementinerating = None
@@ -45,6 +48,7 @@ class Song:
         self.comp = None
         self.composer = None
         self.country = None
+        self.disc_total = 0
         self.disk_number = 0
         self.disk_total = 0
         self.format = None
@@ -52,8 +56,14 @@ class Song:
         self.genre = None
         self.genres = []
         self.grouping = None
+        self.id3 = None
         self.images = None
         self.label = None
+        self.language = None
+        self.lyricist = None
+        self.popularimeter = None
+        self.samplerate = None
+        self.tracktotal = None
         if file_name:
             self.filename = file_name      # file name and path for song
         else:
@@ -107,13 +117,20 @@ class Song:
             else:
                 logger.warning('unsupported file type: {}'.format(self.file_extension))
                 raise UnhandledFileType(self.file_extension)
+        if self.filename and self.dbh:
+            self.ensure_artist()
+            self.ensure_album()
         self.navidrome_id = None
         n = Navidrome()  
         if not self.navidrome_id:
             for a in self.artists:
                 logger.debug(f'Got artist name: {a.name}')
-                self.navidrome_id = n.search_song(a,self.album,self)
-                logger.debug(f'Got navidrome song id: {self.navidrome_id}')
+                try:
+                    self.navidrome_id = n.search_song(a,self.album,self)
+                    logger.debug(f'Got navidrome song id: {self.navidrome_id}')
+                except (SongNotFound, AlbumNotFound, ArtistNotFound) as e:
+                    logger.warning(f'Navidrome ID not found for song "{self.title}" ({e}). Continuing with navidrome_id=None.')
+                    self.navidrome_id = None
 
 
         # only print if debug level
@@ -121,6 +138,58 @@ class Song:
             self.print_attributes()
 
 
+
+    def ensure_artist(self):
+        if self.artists:
+            return
+        artist_name = None
+        if self.filename:
+            path = Path(self.filename)
+            if len(path.parts) >= 3:
+                candidate = path.parent.parent.name
+                if candidate and candidate.lower() not in ('music', 'media', 'data', 'video1', 'mnt', '/'):
+                    artist_name = candidate
+            if not artist_name and len(path.parts) >= 2:
+                candidate = path.parent.name
+                if candidate and candidate.lower() not in ('music', 'media', 'data', 'video1', 'mnt', '/'):
+                    artist_name = candidate
+
+        if not artist_name:
+            artist_name = "Unknown Artist"
+
+        if self.dbh:
+            a = Artist(self.ytm, self.dbh, name=artist_name)
+            a.query_artist()
+            if not a.id:
+                a.insert_db()
+            else:
+                a.update_db()
+            self.artists.append(a)
+            self.album_artist = artist_name
+
+    def ensure_album(self):
+        if self.album:
+            return
+        album_name = None
+        if self.filename:
+            path = Path(self.filename)
+            if len(path.parts) >= 2:
+                candidate = path.parent.name
+                if candidate and candidate.lower() not in ('music', 'media', 'data', 'video1', 'mnt', '/'):
+                    album_name = candidate
+
+        if album_name and self.dbh:
+            artist_id = self.artists[0].id if self.artists else None
+            al = Album(ytmusic=self.ytm,
+                       dbh=self.dbh,
+                       name=album_name,
+                       artist_id=artist_id)
+            al.query_album()
+            if not al.id:
+                al.insert_db()
+            else:
+                al.update_db()
+            self.album = al
 
     def print_attributes(self):
         logger.warning('Song:')
@@ -146,7 +215,11 @@ class Song:
 
     def read_tag_data(self):
         f = MediaFile(self.filename)
-        self.id3 = ID3(self.filename)
+        try:
+            self.id3 = ID3(self.filename)
+        except (ID3NoHeaderError, ID3TagError) as e:
+            logger.warning(f'Could not load ID3 tags from {self.filename}: {e}')
+            self.id3 = None
 
         if f.albumartist:
             self.album_artist = f.albumartist
@@ -166,10 +239,11 @@ class Song:
         self.artist_sort = f.artist_sort
 
         if f.album:
+            artist_id = self.artists[0].id if self.artists else None
             al = Album(ytmusic=self.ytm,
                        dbh=self.dbh,
                        name=f.album,
-                       artist_id=self.artists[0].id)
+                       artist_id=artist_id)
             al.query_album()
             if not al.id:
                 logger.debug('couldn\'t find an album')
@@ -201,59 +275,84 @@ class Song:
         self.lyrics = f.lyrics
         self.samplerate = f.samplerate
         self.title = f.title
+        if not self.title and self.filename:
+            self.title = os.path.splitext(os.path.basename(self.filename))[0]
         self.track_number = f.track
         self.tracktotal = f.tracktotal
         self.release_year = f.year
         #self. = f.
 
-        self.popularimeter = self.id3.getall('POPM')
-        if self.popularimeter:
-            logger.debug('popularimeter is type: {}'.format(type(self.popularimeter)))
-            logger.debug('popularimeter is: {}'.format(self.popularimeter))
-            if hasattr(self.popularimeter[0],'count'):
-                pcount = self.popularimeter[0].count
-            else:
-                pcount = 0
-            logger.debug('popularimeter- email: {}, rating: {}, count: {}'.
-                  format(
-                      self.popularimeter[0].email,
-                      self.popularimeter[0].rating,
-                      pcount
-                  )
-                  )
-        __as = self.id3.getall('TXXX:FMPS_Rating_Amarok_Score')
-        if __as:
-            self.amarokscore = (__as[0].text)[0]
-            logger.debug('amarokscore is {}'.format(self.amarokscore))
+        if self.id3:
+            self.popularimeter = self.id3.getall('POPM')
+            if self.popularimeter:
+                logger.debug('popularimeter is type: {}'.format(type(self.popularimeter)))
+                logger.debug('popularimeter is: {}'.format(self.popularimeter))
+                if hasattr(self.popularimeter[0],'count'):
+                    pcount = self.popularimeter[0].count
+                else:
+                    pcount = 0
+                logger.debug('popularimeter- email: {}, rating: {}, count: {}'.
+                      format(
+                          self.popularimeter[0].email,
+                          self.popularimeter[0].rating,
+                          pcount
+                      )
+                      )
+            __as = self.id3.getall('TXXX:FMPS_Rating_Amarok_Score')
+            if __as:
+                self.amarokscore = (__as[0].text)[0]
+                logger.debug('amarokscore is {}'.format(self.amarokscore))
 
-        __pc = self.id3.getall('TXXX:FMPS_PlayCount')
-        if __pc:
-            self.play_count = (__pc[0].text)[0]
-            logger.debug('play_count is {}'.format(self.play_count))
+            __pc = self.id3.getall('TXXX:FMPS_PlayCount')
+            if __pc:
+                self.play_count = (__pc[0].text)[0]
+                logger.debug('play_count is {}'.format(self.play_count))
 
-        __rt = self.id3.getall('TXXX:FMPS_Rating')
-        if __rt:
-            self.clementinerating = (__rt[0].text)[0]
-            logger.debug('clementinerating is {}'.format(
-                self.clementinerating))
+            __rt = self.id3.getall('TXXX:FMPS_Rating')
+            if __rt:
+                self.clementinerating = (__rt[0].text)[0]
+                logger.debug('clementinerating is {}'.format(
+                    self.clementinerating))
 
         if not self.rating:
             self.set_master_rating()
 
     def get_tag_value(self, data, key):
+        if not data:
+            return None
         logger.debug('looking for key {} in data: {}'.format(key,data))
-        value = data.get(key)
+        try:
+            value = data.get(key)
+        except Exception:
+            return None
         if not value:
             return None
         if type(value).__name__ == 'list':
             logger.debug('Need to convert value to string from list')
             __estr = " "
-            rval = __estr.join(value)
+            rval = __estr.join([clean_str(x) for x in value])
         else:
-            rval = value
+            rval = clean_str(value)
 
         logger.debug(f'Tag key: {key}, value: {rval}')
-        return rval
+        return clean_str(rval)
+
+    def get_id3_tag_text(self, tags, key):
+        if not tags:
+            return None
+        try:
+            frame = tags.get(key)
+        except Exception:
+            return None
+        if not frame:
+            return None
+        if hasattr(frame, 'text') and frame.text:
+            return clean_str(frame.text[0])
+        elif isinstance(frame, list) and frame:
+            return clean_str(frame[0])
+        elif isinstance(frame, (str, int, float)):
+            return clean_str(frame)
+        return clean_str(frame)
 
     def handle_flac(self):
         from mutagen.flac import FLAC
@@ -280,10 +379,11 @@ class Song:
 
         __album = self.get_tag_value(__audio.tags, 'ALBUM')
         if __album:
+            artist_id = self.artists[0].id if self.artists else None
             al = Album(ytmusic=self.ytm,
                        dbh=self.dbh,
                        name=__album,
-                       artist_id=self.artists[0].id)
+                       artist_id=artist_id)
             al.query_album()
             logger.debug('going to save album')
             if not al.id:
@@ -303,7 +403,7 @@ class Song:
             self.release_date = self.gen.convert_date(__date)
         self.track_number = self.get_tag_value(__audio.tags, 'TRACK')
         self.genre = self.get_tag_value(__audio.tags, 'GENRE')
-        self.comments = self.get_tag_value(__audio.tags, 'COMMENT')
+        self.comment = self.get_tag_value(__audio.tags, 'COMMENT')
         self.lyrics = self.get_tag_value(__audio.tags, 'LYRICS')
         self.rating = self.get_tag_value(__audio.tags, 'FMPS_RATING')
         logger.debug('Rating: {}, type: {}'.format(self.rating,type(self.rating)))
@@ -349,10 +449,11 @@ class Song:
         if '©alb' in mf:
             __album = mf['©alb'][0]
             if __album:
+                artist_id = self.artists[0].id if self.artists else None
                 al = Album(ytmusic=self.ytm,
                            dbh=self.dbh,
                            name=__album,
-                           artist_id=self.artists[0].id)
+                           artist_id=artist_id)
                 al.query_album()
                 if not al.id:
                     al.insert_db
@@ -381,34 +482,34 @@ class Song:
 
     def handle_wav(self):
         "used mutagen.wave. Docs: https://mutagen.readthedocs.io/en/latest/api/wave.html"
-        """
-        Sample tags:
-            'TALB': Album
-            'TPE1': Lead Artist/Performer/Soloist/Group
-            'TPE2': Band/Orchestra/Accompaniment
-            'TCON': Genre, Example: text=['Blues Rock;Southern Rock']),
-            'TIT2': Title? Example: text=['Get On With Your Life']),
-            'TRCK': Track Number text=['5/8']),
-            'TPUB': Publisher text=['Epic']),
-            'POPM:MusicBee': POPM(email='MusicBee', rating=40),
-            'TPOS': Part of set. Example: text=['1/1']
-            'TMED': Medium text=['CD']),
-            'TDRC': Recording Time text=['1991-07-02']),
-            'TDOR': Original Release Time text=['1991'])
-        """
         from mutagen.wave import WAVE
         logger.debug('reading wav file: {}'.format(self.filename))
-        __audio = WAVE(self.filename)
-        self.media_type_id = 4 # waf
+        try:
+            __audio = WAVE(self.filename)
+        except Exception as e:
+            logger.warning(f'Could not read WAVE file {self.filename}: {e}')
+            __audio = None
 
-        for t in __audio.tags:
-            if 'APIC' in t:
-                continue
-            logger.debug('Tag: {}, value: {}'.format(t,__audio.tags[t]))
+        self.media_type_id = 4 # wav
 
-        __artist = self.get_tag_value(__audio.tags, 'TPE1').text[0]
+        if __audio and hasattr(__audio, 'info') and __audio.info:
+            self.bit_rate = getattr(__audio.info, 'bitrate', None)
+            self.duration = getattr(__audio.info, 'length', None)
+
+        tags = getattr(__audio, 'tags', None) if __audio else None
+
+        if tags:
+            try:
+                for t in tags:
+                    if 'APIC' in t:
+                        continue
+                    logger.debug('Tag: {}, value: {}'.format(t, tags[t]))
+            except Exception:
+                pass
+
+        __artist = self.get_id3_tag_text(tags, 'TPE1')
         if not __artist:
-            __artist = self.get_tag_value(__audio.tags, 'TPE2').text[0]
+            __artist = self.get_id3_tag_text(tags, 'TPE2')
 
         logger.debug('wav artist is {}, type: {}'.format(__artist, type(__artist)))
         if __artist:
@@ -420,45 +521,60 @@ class Song:
                 a.update_db()
             self.artists.append(a)
 
-        __album = self.get_tag_value(__audio.tags, 'TALB').text[0]
+        __album = self.get_id3_tag_text(tags, 'TALB')
         if __album:
+            artist_id = self.artists[0].id if self.artists else None
             al = Album( ytmusic=self.ytm,
                         dbh=self.dbh,
                         name=__album,
-                        artist_id=self.artists[0].id)
+                        artist_id=artist_id)
             al.query_album()
             if not al.id:
-                al.insert_db
+                al.insert_db()
             else:
-                al.update_db
+                al.update_db()
             self.album = al
 
-        self.album_artist = self.get_tag_value(__audio.tags, 'TPE1').text[0]
-        self.title = self.get_tag_value(__audio.tags, 'TIT2').text[0]
-        __date = str(self.get_tag_value(__audio.tags, 'TDRC').text[0])
+        self.album_artist = self.get_id3_tag_text(tags, 'TPE1')
+        self.title = self.get_id3_tag_text(tags, 'TIT2')
+        if not self.title and self.filename:
+            self.title = os.path.splitext(os.path.basename(self.filename))[0]
+
+        __date = self.get_id3_tag_text(tags, 'TDRC')
         if __date:
-            logger.debug('date: {}, type: {}'.format(__date,type(__date)))
+            logger.debug('date: {}, type: {}'.format(__date, type(__date)))
             if len(__date) == 4:
                 self.release_year = __date
             else:
                 self.release_date = __date
-        __track_number = self.get_tag_value(__audio.tags, 'TRCK').text[0]
-        if '/' in __track_number:
-            # value is x/y (track x of y). We only want x
-            self.track_number = __track_number.split('/')[0]
-        self.genre = self.get_tag_value(__audio.tags, 'TCON').text[0]
-        self.comments = self.get_tag_value(__audio.tags, 'COMM')
-        self.lyrics = self.get_tag_value(__audio.tags, 'USLT')
-        __mb_rating = self.get_tag_value(__audio.tags, 'POPM:MusicBee')
+
+        __track_number = self.get_id3_tag_text(tags, 'TRCK')
+        if __track_number:
+            if '/' in __track_number:
+                self.track_number = __track_number.split('/')[0]
+            else:
+                self.track_number = __track_number
+
+        self.genre = self.get_id3_tag_text(tags, 'TCON')
+        self.comment = self.get_id3_tag_text(tags, 'COMM')
+        self.lyrics = self.get_id3_tag_text(tags, 'USLT')
+
+        __mb_rating = self.get_id3_tag_text(tags, 'POPM:MusicBee')
         if __mb_rating:
-            logger.debug('rating: {}'.format(__mb_rating.rating))
-            self.rating = __mb_rating.rating
+            logger.debug('rating: {}'.format(__mb_rating))
+            try:
+                self.rating = int(float(__mb_rating))
+            except ValueError:
+                self.rating = 0
         else:
-            self.rating = self.get_tag_value(__audio.tags, 'POPM')
-            if self.rating == '':
+            __popm = self.get_id3_tag_text(tags, 'POPM')
+            if not __popm:
                 self.rating = 0
             else:
-                self.rating = int(float(self.rating[0]) * 10)
+                try:
+                    self.rating = int(float(__popm) * 10)
+                except ValueError:
+                    self.rating = 0
 
     def handle_ogg(self):
         from mutagen.oggvorbis import OggVorbis
@@ -484,10 +600,11 @@ class Song:
 
         __album = self.get_tag_value(__audio.tags, 'ALBUM')
         if __album:
+            artist_id = self.artists[0].id if self.artists else None
             al = Album( ytmusic=self.ytm,
                         dbh=self.dbh,
                         name=__album,
-                        artist_id=self.artists[0].id)
+                        artist_id=artist_id)
             al.query_album()
             if not al.id:
                 al.insert_db
@@ -505,7 +622,7 @@ class Song:
                 self.release_date = __date
         self.track_number = self.get_tag_value(__audio.tags, 'TRACK')
         self.genre = self.get_tag_value(__audio.tags, 'GENRE')
-        self.comments = self.get_tag_value(__audio.tags, 'COMMENT')
+        self.comment = self.get_tag_value(__audio.tags, 'COMMENT')
         self.lyrics = self.get_tag_value(__audio.tags, 'LYRICS')
         self.rating = self.get_tag_value(__audio.tags, 'FMPS_RATING')
         if self.rating == '':
@@ -519,9 +636,9 @@ class Song:
         # if clementinerating: (value * 10)
         # elsif popularimeter: value/51
         # else 0
-        if self.clementinerating:
+        if getattr(self, 'clementinerating', None):
             self.rating = int(float(self.clementinerating) * 10)
-        elif self.popularimeter and self.popularimeter[0].rating:
+        elif getattr(self, 'popularimeter', None) and len(self.popularimeter) > 0 and self.popularimeter[0].rating is not None:
             # TODO: create a map
             # 255 - 5 stars
             # 242 - 4.5
@@ -657,12 +774,14 @@ class Song:
         """
 
         logger.debug(self.artists)
-        __artist_id = self.artists[0].id
+        __artist_id = self.artists[0].id if self.artists else 0
+        if not self.title and self.filename:
+            self.title = os.path.splitext(os.path.basename(self.filename))[0]
         if self.album and self.album.id:
             __album_id = self.album.id
         else:
             __album_id = 0
-        c_query.execute(query_statement, (self.title,__artist_id,__album_id,))
+        c_query.execute(query_statement, clean_str((self.title,__artist_id,__album_id,)))
         if c_query.rowcount == 0:
             logger.debug('No song found for id: {}'.format(self.id))
             return
@@ -750,11 +869,11 @@ class Song:
             """
             c_stmt.execute(
                 update_stmt,
-                (self.title, self.comment, self.release_year, self.release_date, self.track_number,
+                clean_str((self.title, self.comment, self.release_year, self.release_date, self.track_number,
                  self.arranger, self.bpm, self.rating, __duration, self.disk_number, self.score,
                  self.yt_id, self.filename, __artist_id, __album_id, self.media_type_id, 
                  self.navidrome_id, self.id
-                 )
+                 ))
             )
             logger.debug('Updated song: {}, id: {}'.format(
                 self.title, self.id))
@@ -801,10 +920,10 @@ class Song:
             """
             c_stmt.execute(
                 insert_stmt,
-                ( self.title, self.comment, self.release_year, self.release_date, self.track_number,
+                clean_str(( self.title, self.comment, self.release_year, self.release_date, self.track_number,
                   self.arranger, self.bpm, self.rating, __duration, self.disk_number, self.score, self.yt_like_status,
                   self.yt_id, self.filename, artist_id, __album_id, self.media_type_id, self.navidrome_id
-                )
+                ))
             )
             self.id = c_stmt.fetchone()[0]
             logger.debug('Inserted song: {} as id: {}'.format(self.title,self.id))

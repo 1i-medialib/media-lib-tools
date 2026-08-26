@@ -1,6 +1,7 @@
 import logging
 import psycopg2
 import psycopg2.extras
+from utilities.gen import clean_str
 from utilities.navidrome import Navidrome
 from utilities.exceptions import FatalError, ArtistNotFound
 
@@ -91,7 +92,7 @@ class Artist:
         """
 
         c_query.execute(query_statement,
-                        (self.name,))
+                        clean_str((self.name,)))
         if c_query.rowcount == 0:
             logger.debug('No artist found for name: {}, type: {}'.format(self.name, type(self.name)))
             return
@@ -131,8 +132,8 @@ class Artist:
             """
             c_stmt.execute(
                 update_stmt,
-                (self.name, self.rating, self.yt_id, self.navidrome_id,
-                 self.otf_rating, self.id)
+                clean_str((self.name, self.rating, self.yt_id, self.navidrome_id,
+                 self.otf_rating, self.id))
             )
             logger.debug('Updated artist: {} as id: {}'.format(
                 self.name, self.id))
@@ -149,15 +150,15 @@ class Artist:
             c_stmt = self.dbh.cursor()
             insert_stmt = """ 
             insert into artist
-                ( name, rating, youtube_id, navidrome_id, rating, otf_rating )
+                ( name, rating, youtube_id, navidrome_id, otf_rating )
                 values
-                ( %s, %s, %s, %s, %s, %s )
+                ( %s, %s, %s, %s, %s )
                 RETURNING id
             """
             c_stmt.execute(
                 insert_stmt,
-                (self.name, self.rating, self.yt_id, self.navidrome_id,
-                 self.rating, self.otf_rating)
+                clean_str((self.name, self.rating, self.yt_id, self.navidrome_id,
+                 self.otf_rating))
             )
             self.id = c_stmt.fetchone()[0]
             logger.debug('Inserted artist: {} as id: {}'.format(

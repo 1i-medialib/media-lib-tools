@@ -2,6 +2,7 @@ from music.artist import Artist
 import logging
 import psycopg2
 import psycopg2.extras
+from utilities.gen import clean_str
 from utilities.navidrome import Navidrome
 from utilities.exceptions import FatalError, AlbumNotFound
 
@@ -116,7 +117,7 @@ class Album:
         """
 
         c_query.execute(query_statement,
-                        (self.name,self.artist_id))
+                        clean_str((self.name,self.artist_id)))
         if c_query.rowcount == 0:
             logger.debug('No album found for name: {}, artist id: {}'.format(self.name,self.artist_id))
             return
@@ -171,8 +172,8 @@ class Album:
             """
             c_stmt.execute(
                 update_stmt,
-                (self.name, self.artist_id, self.release_date, self.release_year, self.number_of_disks,
-                 self.track_count, self.rating, self.yt_id, self.navidrome_id, self.id)
+                clean_str((self.name, self.artist_id, self.release_date, self.release_year, self.number_of_disks,
+                 self.track_count, self.rating, self.yt_id, self.navidrome_id, self.id))
             )
             logger.debug('Updated album: {}, id: {}'.format(self.name, self.id))
         except (Exception, psycopg2.Error) as error:
@@ -197,8 +198,8 @@ class Album:
             """
             c_stmt.execute(
                 insert_stmt,
-                (self.name, self.artist_id, self.release_date, self.release_year, self.number_of_disks,
-                 self.track_count, self.rating, self.yt_id, self.navidrome_id)
+                clean_str((self.name, self.artist_id, self.release_date, self.release_year, self.number_of_disks,
+                 self.track_count, self.rating, self.yt_id, self.navidrome_id))
             )
             self.id = c_stmt.fetchone()[0]
             logger.debug('Inserted album: {} as id: {}'.format(

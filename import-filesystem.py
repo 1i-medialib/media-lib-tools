@@ -78,7 +78,7 @@ def main():
 
     parser.add_argument('--verbose', '-v',
                         help='verbose logging', action='store_true')
-    parser.add_argument('--path', '-p', help='library path')
+    parser.add_argument('--path', '-p', help='music library path', required=True)
 
     args = parser.parse_args()
 
