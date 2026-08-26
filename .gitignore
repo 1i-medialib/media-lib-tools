@@ -1,7 +1,27 @@
-env
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Environment files & virtualenvs
+env/
+.env
 .envrc
-__pycache__
-headers_auth.json  
-.vscode
-.direnv
-.git
+.venv/
+venv/
+.direnv/
+
+# Application Logs
+logs/
+*.log
+
+# IDE & Editor files
+.vscode/
+.idea/
+
+# Auth / Sensitive credentials
+headers_auth.json
+
+# OS files
+.DS_Store

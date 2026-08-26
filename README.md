@@ -246,3 +246,52 @@ python clean-medialib.py --execute [--prune-orphans] [--verbose]
 - **[exceptions.py](file:///srv/project/media-lib/media-lib-tools/utilities/exceptions.py)**: Custom exceptions (`FileTypeIgnore`, `UnhandledFileType`, `SongNotFound`, `PictureNotFound`, `FatalError`, etc.).
 - **[gen.py](file:///srv/project/media-lib/media-lib-tools/utilities/gen.py)**: General utility functions (string cleaning, hashing).
 - **[logging.py](file:///srv/project/media-lib/media-lib-tools/utilities/logging.py)**: Logging configuration setup.
+
+---
+
+## REST API Server (`api/`)
+
+A high-performance **FastAPI** REST API layer providing database connection pooling, CRUD operations, and sequential background job processing for media library imports and database cleanup.
+
+### Starting the API Server
+
+Run via `make`:
+```bash
+make run-api
+```
+
+Or run directly with `uvicorn`:
+```bash
+uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+### Interactive Documentation
+
+Once running, access interactive OpenAPI docs in your browser:
+- **Swagger UI**: `http://<host-ip>:8000/docs`
+- **ReDoc**: `http://<host-ip>:8000/redoc`
+- **Health Check**: `http://<host-ip>:8000/health`
+
+### Main Endpoints Summary
+
+| Group | Method | Endpoint | Description |
+| :--- | :--- | :--- | :--- |
+| **Health** | `GET` | `/health` | API service status check |
+| **Songs** | `GET` | `/api/v1/songs` | List/search songs (`limit`, `offset`, `search`, `artist_id`, `album_id`) |
+| | `GET` | `/api/v1/songs/{id}` | Get song metadata by ID |
+| | `PUT` | `/api/v1/songs/{id}` | Update song title, rating, or comments |
+| | `DELETE`| `/api/v1/songs/{id}` | Remove song entry from database |
+| **Artists** | `GET` | `/api/v1/artists` | List/search artists |
+| | `GET` | `/api/v1/artists/{id}`| Get artist details |
+| **Albums** | `GET` | `/api/v1/albums` | List/search albums |
+| | `GET` | `/api/v1/albums/{id}` | Get album details |
+| **Jobs** | `GET` | `/api/v1/jobs` | List all background jobs & statuses (`queued`, `running`, `completed`, `failed`) |
+| | `POST`| `/api/v1/jobs/import` | Trigger async directory import (`{"path": "/path/to/music"}`) |
+| | `POST`| `/api/v1/jobs/clean` | Trigger async DB cleanup (`{"dry_run": true, "prune_orphans": false}`) |
+| | `GET` | `/api/v1/jobs/{id}` | Query job status |
+| | `GET` | `/api/v1/jobs/{id}/logs`| Fetch full execution log for a specific job |
+
+### Persistent Logging
+
+- **Server Log**: `logs/api.log`
+- **Job Logs**: `logs/job_<job_id>.log`

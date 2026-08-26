@@ -2,3 +2,6 @@ mediafile
 mutagen
 psycopg2-binary
 ytmusicapi
+fastapi
+uvicorn
+pydantic
