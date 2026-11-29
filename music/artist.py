@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 class Artist:
     "Music Artist class"
 
-    def __init__(self, ytmusic, dbh, name=None, rating=None,otf_rating=None):
+    def __init__(self, ytmusic, dbh, name=None, rating=None,otf_rating=None, navidrome=None):
         self.ytm = ytmusic   # youtube Music API object
         self.dbh = dbh     # database handle
         self.id = None      # pk from database
@@ -20,6 +20,8 @@ class Artist:
         self.otf_rating = otf_rating
         self.yt_id = None
         self.navidrome_id = None
+        self.navidrome = navidrome
+        self._navidrome_updated = False
 
     def print_attributes(self):
         logger.warning('Artist:')
@@ -46,27 +48,28 @@ class Artist:
             return
 
         logger.debug(f'Querying artist id: {self.id}')
-        c_query = self.dbh.cursor(cursor_factory=psycopg2.extras.DictCursor)
-        query_statement = """
-            SELECT *
-            FROM    artist s
-            WHERE   s.id = %s
-        """
-        c_query.execute(query_statement,(self.id,))
-        if c_query.rowcount == 0:
-            logger.warning('No artist found for id: {}'.format(self.id))
-            return
-        sdata = c_query.fetchone()
+        with self.dbh.cursor(cursor_factory=psycopg2.extras.DictCursor) as c_query:
+            query_statement = """
+                SELECT *
+                FROM    artist s
+                WHERE   s.id = %s
+            """
+            c_query.execute(query_statement,(self.id,))
+            if c_query.rowcount == 0:
+                logger.warning('No artist found for id: {}'.format(self.id))
+                return
+            sdata = c_query.fetchone()
         self.name = sdata['name']
         self.rating = sdata['rating']
         self.yt_id = sdata['youtube_id']
         if sdata['navidrome_id']:
             self.navidrome_id = sdata['navidrome_id']
         else:
-            n = Navidrome()  
+            n = self.navidrome or Navidrome()
             logger.debug(f'Querying navidrome for artist name: {self.name}')
             try:
                 self.navidrome_id = n.search_artist(self)
+                self._navidrome_updated = bool(self.navidrome_id)
                 logger.debug(f'Got navidrome artist_id: {self.navidrome_id}')
             except ArtistNotFound as e:
                 logger.info(f'Could not find artist name: {self.name} in Navidrome. continuing....')
@@ -84,34 +87,35 @@ class Artist:
         logger.debug('Querying artist with name: {}, type: {}'.format(
                 self.name, type(self.name)))
 
-        c_query = self.dbh.cursor(cursor_factory=psycopg2.extras.DictCursor)
-        query_statement = """
-            SELECT *
-            FROM    artist s
-            WHERE   s.name = %s
-        """
+        with self.dbh.cursor(cursor_factory=psycopg2.extras.DictCursor) as c_query:
+            query_statement = """
+                SELECT *
+                FROM    artist s
+                WHERE   s.name = %s
+            """
 
-        c_query.execute(query_statement,
-                        clean_str((self.name,)))
-        if c_query.rowcount == 0:
-            logger.debug('No artist found for name: {}, type: {}'.format(self.name, type(self.name)))
-            return
+            c_query.execute(query_statement,
+                            clean_str((self.name,)))
+            if c_query.rowcount == 0:
+                logger.debug('No artist found for name: {}, type: {}'.format(self.name, type(self.name)))
+                return
 
-        if c_query.rowcount != 1:
-            logger.warning('Found multiple artists!')
-            return
+            if c_query.rowcount != 1:
+                logger.warning('Found multiple artists!')
+                return
 
-        sdata = c_query.fetchone()
+            sdata = c_query.fetchone()
         self.id = sdata['id']
         self.name = sdata['name']
         self.yt_id = sdata['youtube_id']
         if sdata['navidrome_id']:
             self.navidrome_id = sdata['navidrome_id']
         else:
-            n = Navidrome()  
+            n = self.navidrome or Navidrome()
             logger.debug(f'Querying navidrome for artist name: {self.name}')
             try:
                 self.navidrome_id = n.search_artist(self)
+                self._navidrome_updated = bool(self.navidrome_id)
                 logger.debug(f'Got navidrome artist_id: {self.navidrome_id}')
             except ArtistNotFound as e:
                 logger.info(f'Could not find artist name: {self.name} in Navidrome. continuing....')

@@ -1,0 +1,24 @@
+services:
+  medialib-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: medialib-api
+    restart: unless-stopped
+    ports:
+      - "8083:8000"
+    environment:
+      - PGHOST=${PGHOST:-192.168.50.5}
+      - PGPORT=${PGPORT:-35432}
+      - PGUSER=${PGUSER:-medialib_app}
+      - PGPASSWORD=${PGPASSWORD}
+      - PGDATABASE=${PGDATABASE:-medialib}
+    volumes:
+      - ./logs:/app/logs
+      - /mnt/diskstation1/video1/data/media/music:/mnt/diskstation1/video1/data/media/music:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

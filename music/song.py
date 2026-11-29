@@ -24,12 +24,21 @@ class Song:
             release_year=None,
             rating=0,
             track_number=None,
-            plex_id=None
+            plex_id=None,
+            navidrome=None,
+            artist_cache=None,
+            album_cache=None,
+            auto_commit=True
             ):
         
         self.gen = Gen()
         self.ytm = ytmusic              # youtube Music API object
         self.dbh = dbh                  # database handle
+        self._navidrome = navidrome
+        self._artist_cache = artist_cache
+        self._album_cache = album_cache
+        self._auto_commit = auto_commit
+        self._queried = False
         self.id = None                  # pk from database
         self.album = None               # Album object
         self.album_artist = None
@@ -121,13 +130,18 @@ class Song:
             self.ensure_artist()
             self.ensure_album()
         self.navidrome_id = None
-        n = Navidrome()  
-        if not self.navidrome_id:
+        if self.filename and self.dbh:
+            self.query_song()
+            self._queried = True
+        if not self.navidrome_id and self.artists:
+            n = self._navidrome or Navidrome()
             for a in self.artists:
                 logger.debug(f'Got artist name: {a.name}')
                 try:
                     self.navidrome_id = n.search_song(a,self.album,self)
                     logger.debug(f'Got navidrome song id: {self.navidrome_id}')
+                    if self.navidrome_id:
+                        break
                 except (SongNotFound, AlbumNotFound, ArtistNotFound) as e:
                     logger.warning(f'Navidrome ID not found for song "{self.title}" ({e}). Continuing with navidrome_id=None.')
                     self.navidrome_id = None
@@ -138,6 +152,38 @@ class Song:
             self.print_attributes()
 
 
+
+    def _resolve_artist(self, artist_name):
+        cache_key = clean_str(artist_name)
+        if self._artist_cache is not None and cache_key in self._artist_cache:
+            return self._artist_cache[cache_key]
+        a = Artist(self.ytm, self.dbh, name=artist_name, navidrome=self._navidrome)
+        a.query_artist()
+        if not a.id:
+            a.insert_db()
+        elif a._navidrome_updated:
+            a.update_db()
+        if self._artist_cache is not None and a.id:
+            self._artist_cache[cache_key] = a
+        return a
+
+    def _resolve_album(self, album_name, artist_id):
+        cache_key = (clean_str(album_name), artist_id)
+        if self._album_cache is not None and cache_key in self._album_cache:
+            return self._album_cache[cache_key]
+        al = Album(ytmusic=self.ytm,
+                   dbh=self.dbh,
+                   name=album_name,
+                   artist_id=artist_id,
+                   navidrome=self._navidrome)
+        al.query_album()
+        if not al.id:
+            al.insert_db()
+        elif al._navidrome_updated:
+            al.update_db()
+        if self._album_cache is not None and al.id:
+            self._album_cache[cache_key] = al
+        return al
 
     def ensure_artist(self):
         if self.artists:
@@ -158,13 +204,7 @@ class Song:
             artist_name = "Unknown Artist"
 
         if self.dbh:
-            a = Artist(self.ytm, self.dbh, name=artist_name)
-            a.query_artist()
-            if not a.id:
-                a.insert_db()
-            else:
-                a.update_db()
-            self.artists.append(a)
+            self.artists.append(self._resolve_artist(artist_name))
             self.album_artist = artist_name
 
     def ensure_album(self):
@@ -180,16 +220,7 @@ class Song:
 
         if album_name and self.dbh:
             artist_id = self.artists[0].id if self.artists else None
-            al = Album(ytmusic=self.ytm,
-                       dbh=self.dbh,
-                       name=album_name,
-                       artist_id=artist_id)
-            al.query_album()
-            if not al.id:
-                al.insert_db()
-            else:
-                al.update_db()
-            self.album = al
+            self.album = self._resolve_album(album_name, artist_id)
 
     def print_attributes(self):
         logger.warning('Song:')
@@ -215,11 +246,15 @@ class Song:
 
     def read_tag_data(self):
         f = MediaFile(self.filename)
-        try:
-            self.id3 = ID3(self.filename)
-        except (ID3NoHeaderError, ID3TagError) as e:
-            logger.warning(f'Could not load ID3 tags from {self.filename}: {e}')
-            self.id3 = None
+        mgfile = getattr(f, 'mgfile', None)
+        if mgfile is not None and hasattr(getattr(mgfile, 'tags', None), 'getall'):
+            self.id3 = mgfile.tags
+        else:
+            try:
+                self.id3 = ID3(self.filename)
+            except (ID3NoHeaderError, ID3TagError) as e:
+                logger.warning(f'Could not load ID3 tags from {self.filename}: {e}')
+                self.id3 = None
 
         if f.albumartist:
             self.album_artist = f.albumartist
@@ -227,31 +262,13 @@ class Song:
             self.album_artist_sort = f.albumartist_sort
         if f.arranger:
             self.arranger = f.arranger
-        self.art = f.art
         if f.artist:
-            a = Artist(self.ytm,self.dbh,name=f.artist)
-            a.query_artist()
-            if not a.id:
-                a.insert_db()
-            else:
-                a.update_db()
-            self.artists.append(a)
+            self.artists.append(self._resolve_artist(f.artist))
         self.artist_sort = f.artist_sort
 
         if f.album:
             artist_id = self.artists[0].id if self.artists else None
-            al = Album(ytmusic=self.ytm,
-                       dbh=self.dbh,
-                       name=f.album,
-                       artist_id=artist_id)
-            al.query_album()
-            if not al.id:
-                logger.debug('couldn\'t find an album')
-                al.insert_db()
-            else:
-                logger.debug('found an album: {}'.format(al.id))
-                al.update_db()
-            self.album = al
+            self.album = self._resolve_album(f.album, artist_id)
 
         self.bitrate = f.bitrate
         self.bpm = f.bpm
@@ -267,7 +284,6 @@ class Song:
         self.genre = f.genre
         self.genres = f.genres
         self.grouping = f.grouping
-        self.images = f.images
         self.label = f.label
         self.language = f.language
         self.duration = f.length
@@ -369,30 +385,12 @@ class Song:
         logger.debug('flac artist is {}, type: {}'.format(
             __artist, type(__artist)))
         if __artist:
-            a = Artist(self.ytm, self.dbh, name=__artist)
-            a.query_artist()
-            if not a.id:
-                a.insert_db()
-            else:
-                a.update_db()
-            self.artists.append(a)
+            self.artists.append(self._resolve_artist(__artist))
 
         __album = self.get_tag_value(__audio.tags, 'ALBUM')
         if __album:
             artist_id = self.artists[0].id if self.artists else None
-            al = Album(ytmusic=self.ytm,
-                       dbh=self.dbh,
-                       name=__album,
-                       artist_id=artist_id)
-            al.query_album()
-            logger.debug('going to save album')
-            if not al.id:
-                al.insert_db()
-            else:
-                al.update_db()
-            al.dbh.commit()
-
-            self.album = al
+            self.album = self._resolve_album(__album, artist_id)
 
         self.album_artist = self.get_tag_value(__audio.tags, 'ALBUMARTIST')
         # if ORIGINALDATE has value use it, otherwise use DATE
@@ -437,29 +435,14 @@ class Song:
         if '©ART' in mf:
             __artist = mf['©ART'][0]
             if __artist:
-                a = Artist(self.ytm, self.dbh, name=__artist)
-                a.query_artist()
-                if not a.id:
-                    a.insert_db()
-                else:
-                    a.update_db()
-                self.artists.append(a)
+                self.artists.append(self._resolve_artist(__artist))
         if 'tmpo' in mf:
             self.bpm = mf['tmpo'][0]
         if '©alb' in mf:
             __album = mf['©alb'][0]
             if __album:
                 artist_id = self.artists[0].id if self.artists else None
-                al = Album(ytmusic=self.ytm,
-                           dbh=self.dbh,
-                           name=__album,
-                           artist_id=artist_id)
-                al.query_album()
-                if not al.id:
-                    al.insert_db
-                else:
-                    al.update_db
-                self.album = al
+                self.album = self._resolve_album(__album, artist_id)
         if 'aART' in mf:
             self.album_artist = mf['aART']
         if '©day' in mf:
@@ -513,27 +496,12 @@ class Song:
 
         logger.debug('wav artist is {}, type: {}'.format(__artist, type(__artist)))
         if __artist:
-            a = Artist(self.ytm, self.dbh, name=__artist)
-            a.query_artist()
-            if not a.id:
-                a.insert_db()
-            else:
-                a.update_db()
-            self.artists.append(a)
+            self.artists.append(self._resolve_artist(__artist))
 
         __album = self.get_id3_tag_text(tags, 'TALB')
         if __album:
             artist_id = self.artists[0].id if self.artists else None
-            al = Album( ytmusic=self.ytm,
-                        dbh=self.dbh,
-                        name=__album,
-                        artist_id=artist_id)
-            al.query_album()
-            if not al.id:
-                al.insert_db()
-            else:
-                al.update_db()
-            self.album = al
+            self.album = self._resolve_album(__album, artist_id)
 
         self.album_artist = self.get_id3_tag_text(tags, 'TPE1')
         self.title = self.get_id3_tag_text(tags, 'TIT2')
@@ -589,28 +557,13 @@ class Song:
         __artist = self.get_tag_value(__audio.tags, 'ARTIST')
         logger.debug('ogg artist is {}, type: {}'.format(__artist, type(__artist)))
         if __artist:
-            a = Artist(self.ytm, self.dbh, name=__artist)
-            a.query_artist()
-            if not a.id:
-                a.insert_db()
-            else:
-                a.update_db()
-            self.artists.append(a)
+            self.artists.append(self._resolve_artist(__artist))
 
 
         __album = self.get_tag_value(__audio.tags, 'ALBUM')
         if __album:
             artist_id = self.artists[0].id if self.artists else None
-            al = Album( ytmusic=self.ytm,
-                        dbh=self.dbh,
-                        name=__album,
-                        artist_id=artist_id)
-            al.query_album()
-            if not al.id:
-                al.insert_db
-            else:
-                al.update_db
-            self.album = al
+            self.album = self._resolve_album(__album, artist_id)
 
         self.album_artist = self.get_tag_value(__audio.tags, 'ALBUMARTIST')
 
@@ -674,7 +627,8 @@ class Song:
             elif self.popularimeter[0].rating == 255:
                 self.rating = 5
             elif self.popularimeter[0].rating > 10:
-                logger.error('Rating is > 10')
+                logger.error('Popularimeter rating: {}'.format(self.popularimeter[0].rating))
+                logger.error('Rating is > 10. Setting to 2')
                 raise ValueError
             else:
                 self.rating = self.popularimeter[0].rating
@@ -726,17 +680,17 @@ class Song:
             logger.debug('No id is defined to query song by')
             return
         
-        c_query = self.dbh.cursor(cursor_factory=psycopg2.extras.DictCursor)
-        query_statement="""
-            SELECT *
-            FROM    song s
-            WHERE   s.id = %s
-        """
-        c_query.execute(query_statement,(self.id,))
-        if c_query.rowcount == 0:
-            logger.debug('No song found for id: {}'.format(self.id))
-            return
-        sdata = c_query.fetchone()
+        with self.dbh.cursor(cursor_factory=psycopg2.extras.DictCursor) as c_query:
+            query_statement="""
+                SELECT *
+                FROM    song s
+                WHERE   s.id = %s
+            """
+            c_query.execute(query_statement,(self.id,))
+            if c_query.rowcount == 0:
+                logger.debug('No song found for id: {}'.format(self.id))
+                return
+            sdata = c_query.fetchone()
         self.title = sdata['title']
         self.comment = sdata['comment']
         self.release_year = sdata['year']
@@ -754,6 +708,10 @@ class Song:
         self.artist_id = sdata['artist_id']
         self.album_id = sdata['album_id']
         self.media_type_id = sdata['media_type_id']
+        if not self.navidrome_id and 'navidrome_id' in sdata:
+            self.navidrome_id = sdata['navidrome_id']
+        if not self.navidrome_id and 'navidrome_id' in sdata:
+            self.navidrome_id = sdata['navidrome_id']
 
     def query_song(self):
         # query song from db
@@ -764,34 +722,34 @@ class Song:
 
         # query by title, artist, album
 
-        c_query = self.dbh.cursor(cursor_factory=psycopg2.extras.DictCursor)
-        query_statement = """
-            SELECT *
-            FROM    song s
-            WHERE   s.title = %s
-            AND     s.artist_id = %s
-            AND     s.album_id = %s
-        """
+        with self.dbh.cursor(cursor_factory=psycopg2.extras.DictCursor) as c_query:
+            query_statement = """
+                SELECT *
+                FROM    song s
+                WHERE   s.title = %s
+                AND     s.artist_id = %s
+                AND     s.album_id = %s
+            """
 
-        logger.debug(self.artists)
-        __artist_id = self.artists[0].id if self.artists else 0
-        if not self.title and self.filename:
-            self.title = os.path.splitext(os.path.basename(self.filename))[0]
-        if self.album and self.album.id:
-            __album_id = self.album.id
-        else:
-            __album_id = 0
-        c_query.execute(query_statement, clean_str((self.title,__artist_id,__album_id,)))
-        if c_query.rowcount == 0:
-            logger.debug('No song found for id: {}'.format(self.id))
-            return
-        
-        if c_query.rowcount != 1:
-            logger.warn('Found multiple songs!')
-            self.print_attributes()
-            return
+            logger.debug(self.artists)
+            __artist_id = self.artists[0].id if self.artists else 0
+            if not self.title and self.filename:
+                self.title = os.path.splitext(os.path.basename(self.filename))[0]
+            if self.album and self.album.id:
+                __album_id = self.album.id
+            else:
+                __album_id = 0
+            c_query.execute(query_statement, clean_str((self.title,__artist_id,__album_id,)))
+            if c_query.rowcount == 0:
+                logger.debug('No song found for id: {}'.format(self.id))
+                return
+            
+            if c_query.rowcount != 1:
+                logger.warn('Found multiple songs!')
+                self.print_attributes()
+                return
 
-        sdata = c_query.fetchone()
+            sdata = c_query.fetchone()
         self.id = sdata['id']
         self.title = sdata['title']
         if not self.comment:
@@ -820,6 +778,8 @@ class Song:
         self.artist_id = sdata['artist_id']
         self.album_id = sdata['album_id']
         self.media_type_id = sdata['media_type_id']
+        if not self.navidrome_id and 'navidrome_id' in sdata:
+            self.navidrome_id = sdata['navidrome_id']
 
     def update_db(self):
 
@@ -938,7 +898,9 @@ class Song:
     def save(self):
         # save song to database
         # query first to see if it exists:
-        self.query_song()
+        if not self._queried:
+            self.query_song()
+            self._queried = True
 
         if self.id:
             logger.debug('Updating song')
@@ -946,4 +908,5 @@ class Song:
         else:
             logger.debug('Inserting song')
             self.insert_db()
-        self.dbh.commit()
+        if self._auto_commit:
+            self.dbh.commit()

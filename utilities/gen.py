@@ -1,8 +1,45 @@
 from pprint import pprint
 import logging
+import os
+from pathlib import Path
 import re
 
 logger = logging.getLogger(__name__)
+
+
+def load_env_file():
+    """Load key=value pairs from the project .env file without overriding existing env vars."""
+    env_path = Path(__file__).resolve().parent.parent / '.env'
+    if not env_path.is_file():
+        return
+    with env_path.open('r', encoding='utf-8') as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith('#') or '=' not in line:
+                continue
+            if line.startswith('export '):
+                line = line[len('export '):].strip()
+            key, val = line.split('=', 1)
+            key = key.strip()
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                val = val[1:-1]
+            os.environ.setdefault(key, val)
+
+
+def get_pg_config(user=None, password=None, host=None, database=None, port=None):
+    """Build PostgreSQL connection config from arguments, .env, or environment variables."""
+    load_env_file()
+    cfg = {
+        'user': user or os.environ.get('PGUSER', 'medialib_app'),
+        'password': password or os.environ.get('PGPASSWORD'),
+        'host': host or os.environ.get('PGHOST', '192.168.50.5'),
+        'database': database or os.environ.get('PGDATABASE', 'medialib'),
+        'port': int(port or os.environ.get('PGPORT', '35432')),
+    }
+    if not cfg['password']:
+        raise ValueError('Missing required PostgreSQL password: set PGPASSWORD in .env or environment')
+    return cfg
 
 class Gen:
     "MediaLib Utility class"

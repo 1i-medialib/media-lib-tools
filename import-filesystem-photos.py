@@ -163,13 +163,8 @@ def main():
     logger.info('Here we go')
     logger.debug('Running in verbose mode')
 
-    pg_config = {
-        'user': 'medialib_app',
-        'password': 'apppass',
-        'host': '192.168.50.5',
-        'database': 'medialib',
-        'port': 35432
-    }
+    from utilities.gen import get_pg_config
+    pg_config = get_pg_config()
 
     read_dir(args.path)
 

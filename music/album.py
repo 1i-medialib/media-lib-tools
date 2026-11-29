@@ -12,7 +12,7 @@ class Album:
     "Music Album class"
 
     def __init__(self, ytmusic, dbh, name=None, artist_id=None, release_date=None,
-                 release_year=None, number_of_disks=0, track_count=0, rating=0):
+                 release_year=None, number_of_disks=0, track_count=0, rating=0, navidrome=None):
         self.ytm = ytmusic  # youtube Music API object
         self.dbh = dbh      # database handle
         self.id = None      # pk from database
@@ -27,6 +27,8 @@ class Album:
         self.rating = rating
         self.yt_id = None
         self.navidrome_id = None
+        self.navidrome = navidrome
+        self._navidrome_updated = False
 
     def print_attributes(self):
         logger.warning('Album:')
@@ -64,17 +66,17 @@ class Album:
             return
         logger.debug(f'Querying album by id: {self.id}')
 
-        c_query = self.dbh.cursor(cursor_factory=psycopg2.extras.DictCursor)
-        query_statement = """
-            SELECT *
-            FROM    album s
-            WHERE   s.id = %s
-        """
-        c_query.execute(query_statement,(self.id,))
-        if c_query.rowcount == 0:
-            logger.debug('No album found for id: {}'.format(self.id))
-            return
-        sdata = c_query.fetchone()
+        with self.dbh.cursor(cursor_factory=psycopg2.extras.DictCursor) as c_query:
+            query_statement = """
+                SELECT *
+                FROM    album s
+                WHERE   s.id = %s
+            """
+            c_query.execute(query_statement,(self.id,))
+            if c_query.rowcount == 0:
+                logger.debug('No album found for id: {}'.format(self.id))
+                return
+            sdata = c_query.fetchone()
         self.name = sdata['name']
         self.artist_id = sdata['artist_id']
         self.release_date = sdata['release_date']
@@ -86,12 +88,14 @@ class Album:
         if sdata['navidrome_id']:
             self.navidrome_id = sdata['navidrome_id']
         else:
-            n = Navidrome()  
+            n = self.navidrome or Navidrome()
             logger.debug(f'Querying navidrome for album name: {self.name}')
-            ao = Artist()
-            ao.query_artist_by_id(self.artist_id)
+            ao = Artist(self.ytm, self.dbh, navidrome=n)
+            ao.id = self.artist_id
+            ao.query_artist_by_id()
             try:
                 self.navidrome_id = n.search_album(ao,self)
+                self._navidrome_updated = bool(self.navidrome_id)
                 logger.debug(f'Got navidrome album_id: {self.navidrome_id}')
             except AlbumNotFound as e:
                 logger.info(f'Could not find album name: {self.name} for artist: {ao.name} in Navidrome. continuing....')
@@ -108,25 +112,25 @@ class Album:
         # query by name, artist_id
         logger.debug(f'Querying album by name: {self.name} and artist_id: {self.artist_id}')
 
-        c_query = self.dbh.cursor(cursor_factory=psycopg2.extras.DictCursor)
-        query_statement = """
-            SELECT *
-            FROM    album s
-            WHERE   s.name = %s
-            AND     s.artist_id = %s
-        """
+        with self.dbh.cursor(cursor_factory=psycopg2.extras.DictCursor) as c_query:
+            query_statement = """
+                SELECT *
+                FROM    album s
+                WHERE   s.name = %s
+                AND     s.artist_id = %s
+            """
 
-        c_query.execute(query_statement,
-                        clean_str((self.name,self.artist_id)))
-        if c_query.rowcount == 0:
-            logger.debug('No album found for name: {}, artist id: {}'.format(self.name,self.artist_id))
-            return
+            c_query.execute(query_statement,
+                            clean_str((self.name,self.artist_id)))
+            if c_query.rowcount == 0:
+                logger.debug('No album found for name: {}, artist id: {}'.format(self.name,self.artist_id))
+                return
 
-        if c_query.rowcount != 1:
-            logger.warning('Found multiple albums!')
-            return
+            if c_query.rowcount != 1:
+                logger.warning('Found multiple albums!')
+                return
 
-        sdata = c_query.fetchone()
+            sdata = c_query.fetchone()
         self.id = sdata['id']
         self.name = sdata['name']
         self.artist_id = sdata['artist_id']
@@ -139,13 +143,14 @@ class Album:
         if sdata['navidrome_id']:
             self.navidrome_id = sdata['navidrome_id']
         else:
-            n = Navidrome()  
+            n = self.navidrome or Navidrome()
             logger.debug(f'Querying navidrome for album name: {self.name}')
-            ao = Artist(self.ytm,self.dbh)
+            ao = Artist(self.ytm,self.dbh, navidrome=n)
             ao.id = self.artist_id
             ao.query_artist_by_id()
             try:
                 self.navidrome_id = n.search_album(ao,self)
+                self._navidrome_updated = bool(self.navidrome_id)
             except AlbumNotFound as e:
                 self.navidrome_id = None
            

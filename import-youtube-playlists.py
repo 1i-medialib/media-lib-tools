@@ -57,13 +57,8 @@ def main():
     logger.info('Here we go')
     logger.debug('Running in verbose mode')
 
-    pg_config = {
-        'user': 'medialib_app',
-        'password': 'medialib',
-        'host': 'localhost',
-        'database': 'medialib',
-        'port': 35432
-    }
+    from utilities.gen import get_pg_config
+    pg_config = get_pg_config()
 
     ytmusic = YTMusic('headers_auth.json')
     pgc = connect_to_pg(u,pg_config)
