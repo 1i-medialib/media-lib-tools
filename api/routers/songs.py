@@ -2,7 +2,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 import psycopg2.extras
 from typing import Optional
 from api.db import get_db
-from api.schemas import SongRead, SongUpdate, SongListResponse
+from api.schemas import (
+    SongRead,
+    SongUpdate,
+    SongListResponse,
+    SongBatchSyncRequest,
+    SongBatchSyncResponse,
+)
 from music.song import Song
 from utilities.gen import clean_str
 
@@ -13,11 +19,13 @@ def list_songs(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     search: Optional[str] = Query(None, description="Search term for song title or filename"),
+    filename: Optional[str] = Query(None, description="Exact match for song filename"),
+    navidrome_id: Optional[str] = Query(None, description="Exact match for Navidrome ID"),
     artist_id: Optional[int] = Query(None),
     album_id: Optional[int] = Query(None),
     db=Depends(get_db)
 ):
-    """List songs with pagination, search, and optional artist/album filters."""
+    """List songs with pagination, search, and optional exact/foreign-key filters."""
     cursor = db.cursor(cursor_factory=psycopg2.extras.DictCursor)
     
     where_clauses = []
@@ -27,6 +35,14 @@ def list_songs(
         where_clauses.append("(s.title ILIKE %s OR s.filename ILIKE %s)")
         search_pattern = f"%{search}%"
         params.extend([search_pattern, search_pattern])
+
+    if filename is not None:
+        where_clauses.append("s.filename = %s")
+        params.append(filename)
+
+    if navidrome_id is not None:
+        where_clauses.append("s.navidrome_id = %s")
+        params.append(navidrome_id)
         
     if artist_id is not None:
         where_clauses.append("s.artist_id = %s")
@@ -106,11 +122,50 @@ def update_song(song_id: int, data: SongUpdate, db=Depends(get_db)):
         song.release_year = data.release_year
     if data.track_number is not None:
         song.track_number = data.track_number
+    if data.navidrome_id is not None:
+        song.navidrome_id = data.navidrome_id
         
     song.update_db()
     db.commit()
     
     return get_song(song_id, db=db)
+
+@router.post("/batch-sync", response_model=SongBatchSyncResponse)
+def batch_sync_songs(req: SongBatchSyncRequest, db=Depends(get_db)):
+    """Batch-update navidrome_id and rating by exact filename, returning any missing filenames."""
+    if not req.items:
+        return SongBatchSyncResponse(updated=0, missing_filenames=[])
+
+    cursor = db.cursor()
+    filenames = [item.filename for item in req.items]
+    cursor.execute("SELECT id, filename FROM song WHERE filename = ANY(%s)", (filenames,))
+    existing = {row[1]: row[0] for row in cursor.fetchall()}
+
+    missing_filenames = []
+    updates = []
+    for item in req.items:
+        song_id = existing.get(item.filename)
+        if song_id is None:
+            missing_filenames.append(item.filename)
+            continue
+        updates.append((item.navidrome_id, item.rating, song_id))
+
+    if updates:
+        psycopg2.extras.execute_batch(
+            cursor,
+            """
+            UPDATE song
+               SET navidrome_id = %s,
+                   rating = COALESCE(%s, rating)
+             WHERE id = %s
+            """,
+            updates,
+            page_size=500,
+        )
+        db.commit()
+
+    cursor.close()
+    return SongBatchSyncResponse(updated=len(updates), missing_filenames=missing_filenames)
 
 @router.delete("/{song_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_song(song_id: int, db=Depends(get_db)):

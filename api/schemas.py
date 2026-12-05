@@ -25,6 +25,19 @@ class SongUpdate(BaseModel):
     comment: Optional[str] = None
     release_year: Optional[Union[str, int]] = None
     track_number: Optional[Union[str, int]] = None
+    navidrome_id: Optional[str] = None
+
+class SongSyncItem(BaseModel):
+    filename: str
+    navidrome_id: str
+    rating: Optional[float] = None
+
+class SongBatchSyncRequest(BaseModel):
+    items: List[SongSyncItem]
+
+class SongBatchSyncResponse(BaseModel):
+    updated: int
+    missing_filenames: List[str]
 
 class SongListResponse(BaseModel):
     items: List[SongRead]
@@ -65,7 +78,7 @@ class AlbumListResponse(BaseModel):
     offset: int
 
 class ImportJobRequest(BaseModel):
-    path: str = Field(..., description="Absolute directory path to scan and import audio files.")
+    path: str = Field(..., description="Absolute file or directory path to scan and import audio files.")
 
 class CleanJobRequest(BaseModel):
     dry_run: bool = Field(True, description="Dry-run safety mode (default True). Set to False to execute actual deletions.")

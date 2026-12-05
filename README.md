@@ -301,9 +301,10 @@ Once running, access interactive OpenAPI docs in your browser:
 | Group | Method | Endpoint | Description |
 | :--- | :--- | :--- | :--- |
 | **Health** | `GET` | `/health` | API service status check |
-| **Songs** | `GET` | `/api/v1/songs` | List/search songs (`limit`, `offset`, `search`, `artist_id`, `album_id`) |
+| **Songs** | `GET` | `/api/v1/songs` | List/search songs (`limit`, `offset`, `search`, `filename`, `navidrome_id`, `artist_id`, `album_id`) |
 | | `GET` | `/api/v1/songs/{id}` | Get song metadata by ID |
-| | `PUT` | `/api/v1/songs/{id}` | Update song title, rating, or comments |
+| | `PUT` | `/api/v1/songs/{id}` | Update song title, rating, comments, or `navidrome_id` |
+| | `POST` | `/api/v1/songs/batch-sync` | Batch-update `navidrome_id` and `rating` by exact `filename` |
 | | `DELETE`| `/api/v1/songs/{id}` | Remove song entry from database |
 | **Artists** | `GET` | `/api/v1/artists` | List/search artists |
 | | `GET` | `/api/v1/artists/{id}`| Get artist details |
@@ -319,3 +320,38 @@ Once running, access interactive OpenAPI docs in your browser:
 
 - **Server Log**: `logs/api.log`
 - **Job Logs**: `logs/job_<job_id>.log`
+
+### Periodic Navidrome Sync (`api/navidrome_sync.py`)
+
+When `NAVIDROME_SYNC_ENABLED=true` is set (configured in `docker-compose.yml`), the API server runs a background sync loop every `NAVIDROME_SYNC_INTERVAL` seconds (default `300` / 5 minutes). It reads Navidrome's SQLite database (`NAVIDROME_DB_PATH`) in read-only mode, syncs `navidrome_id` and ratings for `NAVIDROME_USER` (`jarnold`), and imports any missing audio files into PostgreSQL. Incremental state is persisted in `logs/navidrome_sync_state.json`.
+
+#### Running a Full Sync Manually
+
+To force a full sync inside the running `medialib-api` container (ignoring saved incremental timestamps):
+
+```bash
+docker exec medialib-api python -c "from pathlib import Path; from api.navidrome_sync import sync_once, DEFAULT_STATE_PATH; DEFAULT_STATE_PATH.unlink(missing_ok=True); sync_once(Path('/navidrome_data/navidrome.db'), 'jarnold')"
+```
+
+### Scheduled Database Cleanup (`MEDIALIB_CLEAN_*`)
+
+When `MEDIALIB_CLEAN_ENABLED=true` is set in `docker-compose.yml`, the API server also runs `clean_medialib.scan_and_clean` every `MEDIALIB_CLEAN_INTERVAL` seconds (default `86400` / 24 hours), controlled by `MEDIALIB_CLEAN_DRY_RUN` (`false`) and `MEDIALIB_CLEAN_PRUNE_ORPHANS` (`true`).
+
+#### Running Clean Medialib Manually
+
+- **Via REST API** (recommended):
+  ```bash
+  # Dry-run preview
+  curl -X POST http://localhost:8083/api/v1/jobs/clean \
+    -H "Content-Type: application/json" \
+    -d '{"dry_run": true, "prune_orphans": true}'
+
+  # Execute deletions
+  curl -X POST http://localhost:8083/api/v1/jobs/clean \
+    -H "Content-Type: application/json" \
+    -d '{"dry_run": false, "prune_orphans": true}'
+  ```
+- **Inside the running container** (or via CLI with `python clean-medialib.py --execute --prune-orphans`):
+  ```bash
+  docker exec medialib-api python -c "from api.navidrome_sync import clean_once; clean_once(dry_run=False, prune_orphans=True)"
+  ```

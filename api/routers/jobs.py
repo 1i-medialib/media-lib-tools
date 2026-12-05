@@ -35,7 +35,7 @@ jobs_status: Dict[str, dict] = {}
 LOGS_DIR = Path(__file__).resolve().parent.parent.parent / "logs"
 LOGS_DIR.mkdir(exist_ok=True)
 
-def run_import_job_task(job_id: str, dir_path: str):
+def run_import_job_task(job_id: str, target_path: str):
     job_log_path = LOGS_DIR / f"job_{job_id}.log"
     
     file_handler = logging.FileHandler(job_log_path)
@@ -46,19 +46,23 @@ def run_import_job_task(job_id: str, dir_path: str):
     # Wait sequentially for lock if another job is currently scanning
     with import_job_lock:
         jobs_status[job_id]["status"] = "running"
-        jobs_status[job_id]["detail"] = f"Scanning directory {dir_path}"
+        jobs_status[job_id]["detail"] = f"Scanning {target_path}"
         jobs_status[job_id]["log_file"] = str(job_log_path)
-        logger.info(f"Job {job_id} started scanning directory: {dir_path}")
+        logger.info(f"Job {job_id} started scanning: {target_path}")
         
         try:
             cnx = psycopg2.connect(**PG_CONFIG)
-            import_filesystem.read_dir(cnx, dir_path)
+            if Path(target_path).is_file():
+                import_filesystem.process_file(cnx, target_path)
+            else:
+                import_filesystem.read_dir(cnx, target_path)
+            cnx.commit()
             cnx.close()
             jobs_status[job_id]["status"] = "completed"
-            jobs_status[job_id]["detail"] = f"Import for {dir_path} finished successfully."
-            logger.info(f"Job {job_id} completed successfully for directory: {dir_path}")
+            jobs_status[job_id]["detail"] = f"Import for {target_path} finished successfully."
+            logger.info(f"Job {job_id} completed successfully for: {target_path}")
         except Exception as e:
-            logger.error(f"Job {job_id} failed for directory: {dir_path}. Error: {e}")
+            logger.error(f"Job {job_id} failed for {target_path}. Error: {e}")
             jobs_status[job_id]["status"] = "failed"
             jobs_status[job_id]["detail"] = str(e)
         finally:
@@ -112,20 +116,20 @@ def list_all_jobs():
 
 @router.post("/import", response_model=JobStatusResponse, status_code=status.HTTP_202_ACCEPTED)
 def start_import_job(req: ImportJobRequest, background_tasks: BackgroundTasks):
-    """Trigger asynchronous scan and import of an audio library directory."""
+    """Trigger asynchronous scan and import of an audio file or library directory."""
     raw_path = Path(req.path)
     try:
         resolved_path = raw_path.resolve(strict=True)
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Directory path '{req.path}' does not exist or is inaccessible."
+            detail=f"Path '{req.path}' does not exist or is inaccessible."
         )
 
-    if not resolved_path.is_dir():
+    if not (resolved_path.is_dir() or resolved_path.is_file()):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Path '{req.path}' is not a directory."
+            detail=f"Path '{req.path}' is neither a file nor a directory."
         )
 
     job_id = str(uuid.uuid4())

@@ -7,15 +7,27 @@ services:
     restart: unless-stopped
     ports:
       - "8083:8000"
+    env_file:
+      - .env
     environment:
       - PGHOST=${PGHOST:-192.168.50.5}
       - PGPORT=${PGPORT:-35432}
       - PGUSER=${PGUSER:-medialib_app}
       - PGPASSWORD=${PGPASSWORD}
       - PGDATABASE=${PGDATABASE:-medialib}
+      - NAVIDROME_SYNC_ENABLED=true
+      - NAVIDROME_SYNC_INTERVAL=300
+      - NAVIDROME_DB_PATH=/navidrome_data/navidrome.db
+      - NAVIDROME_USER=jarnold
+      - MEDIALIB_CLEAN_ENABLED=true
+      - MEDIALIB_CLEAN_INTERVAL=86400
+      - MEDIALIB_CLEAN_DRY_RUN=false
+      - MEDIALIB_CLEAN_PRUNE_ORPHANS=true
     volumes:
       - ./logs:/app/logs
       - /mnt/diskstation1/video1/data/media/music:/mnt/diskstation1/video1/data/media/music:ro
+      - /mnt/tnas1/volume1/public/data/media/music:/mnt/tnas1/volume1/public/data/media/music:ro
+      - /srv/project/powerspec-docker/navidrome/data:/navidrome_data
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 10s
