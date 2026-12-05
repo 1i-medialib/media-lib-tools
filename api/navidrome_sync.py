@@ -223,6 +223,17 @@ def sync_once(
         total_updated,
         len(missing_filenames),
     )
+    missing_set = set(missing_filenames)
+    detail_level = logging.INFO if total_updated <= 25 else logging.DEBUG
+    for item in sync_items:
+        if item["filename"] not in missing_set:
+            logger.log(
+                detail_level,
+                "Synced song: %s (navidrome_id=%s, rating=%s)",
+                item["filename"],
+                item["navidrome_id"],
+                item["rating"],
+            )
 
     if missing_filenames:
         imported = 0
@@ -236,6 +247,8 @@ def sync_once(
                     try:
                         import_filesystem.process_file(cnx, path)
                         imported += 1
+                        if len(missing_filenames) <= 25:
+                            logger.info("Imported missing song: %s", path)
                         if idx % 200 == 0:
                             cnx.commit()
                     except Exception as exc:
